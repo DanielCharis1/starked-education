@@ -1,5 +1,5 @@
 #![no_std]
-use soroban_sdk::{contract, contracttype, contractimpl, Address, Env, token};
+use soroban_sdk::{contract, contracttype, contractimpl, Address, Env, token, String};
 
 #[contracttype]
 #[derive(Clone, Debug)]
@@ -12,6 +12,36 @@ pub struct GrantCreated {
 }
 
 #[contracttype]
+#[derive(Clone, Debug)]
+pub struct GrantPaused {
+    pub grant_id: u64,
+    pub timestamp: u64,
+    pub reason: String,
+}
+
+#[contracttype]
+#[derive(Clone, Debug)]
+pub struct GrantResumed {
+    pub grant_id: u64,
+    pub timestamp: u64,
+}
+
+#[contracttype]
+#[derive(Clone, Debug)]
+pub struct GrantCancelled {
+    pub grant_id: u64,
+    pub refunded_amount: i128,
+}
+
+#[contracttype]
+#[derive(Clone, Debug)]
+pub struct FundsRecovered {
+    pub grant_id: u64,
+    pub amount: i128,
+    pub recovered_by: Address,
+}
+
+#[contracttype]
 #[derive(Clone)]
 pub struct Grant {
     pub admin: Address,
@@ -20,6 +50,7 @@ pub struct Grant {
     pub balance: i128,
     pub last_claim_time: u64,
     pub is_paused: bool,
+    pub is_cancelled: bool,
     pub token: Address,
     pub category_id: u32,
     pub daily_cap: Option<i128>,
@@ -64,6 +95,7 @@ impl GrantContract {
             balance: deposit, 
             last_claim_time: current_time, 
             is_paused: false, 
+            is_cancelled: false,
             token: token.clone(),
             category_id,
             daily_cap,
@@ -88,7 +120,6 @@ impl GrantContract {
     pub fn withdraw(env: Env, grant_id: u64) {
         let mut grant: Grant = env.storage().instance().get(&DataKey::Grant(grant_id)).unwrap();
         grant.grantee.require_auth();
-        if grant.is_paused { panic!("Grant PAUSED by admin"); }
         
         let current_time = env.ledger().timestamp();
         
@@ -97,9 +128,15 @@ impl GrantContract {
             panic!("Grant deadline has passed");
         }
         
+        // Calculate accrued funds BEFORE checking pause flag (Issue #2 fix)
         let seconds_passed = current_time - grant.last_claim_time;
         let amount_due = grant.flow_rate * seconds_passed as i128;
         let payout = if grant.balance >= amount_due { amount_due } else { grant.balance };
+        
+        // Now check pause status - grantee gets accrued funds even if paused
+        if grant.is_paused && payout == 0 {
+            panic!("Grant PAUSED by admin and no accrued funds");
+        }
         
         if payout > 0 {
             // Check daily cap
@@ -128,11 +165,29 @@ impl GrantContract {
         }
     }
 
-    pub fn set_pause(env: Env, grant_id: u64, pause_state: bool) {
+    pub fn set_pause(env: Env, grant_id: u64, pause_state: bool, reason: soroban_sdk::String) {
         let mut grant: Grant = env.storage().instance().get(&DataKey::Grant(grant_id)).unwrap();
         grant.admin.require_auth();
         grant.is_paused = pause_state;
         env.storage().instance().set(&DataKey::Grant(grant_id), &grant);
+        
+        let current_time = env.ledger().timestamp();
+        
+        if pause_state {
+            // Emit GrantPaused event
+            soroban_sdk::log!(
+                &env,
+                "GrantPaused: id={}, timestamp={}, reason={}",
+                grant_id, current_time, reason
+            );
+        } else {
+            // Emit GrantResumed event
+            soroban_sdk::log!(
+                &env,
+                "GrantResumed: id={}, timestamp={}",
+                grant_id, current_time
+            );
+        }
     }
     
     pub fn add_to_whitelist(env: Env, address: Address, whitelisted: bool) {
@@ -142,22 +197,46 @@ impl GrantContract {
     }
     
     pub fn recover_funds(env: Env, grant_id: u64) {
-        let grant: Grant = env.storage().instance().get(&DataKey::Grant(grant_id)).unwrap();
+        let mut grant: Grant = env.storage().instance().get(&DataKey::Grant(grant_id)).unwrap();
         grant.admin.require_auth();
         
+        // Check if grant is cancelled OR deadline has passed (Issue #4)
         let current_time = env.ledger().timestamp();
-        if current_time < grant.deadline {
-            panic!("Grant deadline has not passed yet");
+        if !grant.is_cancelled && current_time < grant.deadline {
+            panic!("Grant must be cancelled or deadline must have passed");
         }
         
         if grant.balance > 0 {
+            let refund_amount = grant.balance;
             let client = token::Client::new(&env, &grant.token);
-            client.transfer(&env.current_contract_address(), &grant.admin, &grant.balance);
+            client.transfer(&env.current_contract_address(), &grant.admin, &refund_amount);
             
             // Update grant to show funds recovered
-            let mut updated_grant = grant;
-            updated_grant.balance = 0;
-            env.storage().instance().set(&DataKey::Grant(grant_id), &updated_grant);
+            grant.balance = 0;
+            env.storage().instance().set(&DataKey::Grant(grant_id), &grant);
+            
+            // Emit FundsRecovered event
+            soroban_sdk::log!(
+                &env,
+                "FundsRecovered: id={}, amount={}, recovered_by={}",
+                grant_id, refund_amount, grant.admin
+            );
         }
+    }
+    
+    pub fn cancel_grant(env: Env, grant_id: u64) {
+        let mut grant: Grant = env.storage().instance().get(&DataKey::Grant(grant_id)).unwrap();
+        grant.admin.require_auth();
+        
+        // Mark as cancelled
+        grant.is_cancelled = true;
+        env.storage().instance().set(&DataKey::Grant(grant_id), &grant);
+        
+        // Emit GrantCancelled event
+        soroban_sdk::log!(
+            &env,
+            "GrantCancelled: id={}, refunded_amount={}",
+            grant_id, grant.balance
+        );
     }
 }
