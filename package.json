@@ -12,12 +12,22 @@
     "dev": "concurrently \"npm run dev:backend\" \"npm run dev:frontend\"",
     "dev:backend": "cd backend && npm run dev",
     "dev:frontend": "cd frontend && npm run dev",
+    "start": "concurrently \"npm run start:backend\" \"npm run start:frontend\"",
+    "start:prod": "concurrently \"npm run start:backend\" \"npm run start:frontend\"",
+    "start:backend": "cd backend && npm start",
+    "start:frontend": "cd frontend && npm start",
     "lint": "npm run lint:backend && npm run lint:frontend",
     "lint:backend": "cd backend && npm run lint",
     "lint:frontend": "cd frontend && npm run lint",
     "deploy:local": "cd contracts && npm run deploy:local",
     "deploy:testnet": "cd contracts && npm run deploy:testnet",
-    "clean": "rm -rf node_modules && find . -name 'node_modules' -exec rm -rf {} +"
+    "deploy:mainnet": "cd contracts && npm run deploy:mainnet",
+    "clean": "rm -rf node_modules && find . -name 'node_modules' -exec rm -rf {} +",
+    "docker:build": "docker build -t starked-education .",
+    "docker:run": "docker-compose up -d",
+    "docker:stop": "docker-compose down",
+    "migrate": "cd backend && npm run migrate",
+    "seed": "cd backend && npm run seed"
   },
   "keywords": [
     "stellar",
@@ -47,5 +57,8 @@
     "contracts",
     "backend",
     "frontend"
-  ]
+  ],
+  "dependencies": {
+    "recharts": "^3.7.0"
+  }
 }

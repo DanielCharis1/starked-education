@@ -1,0 +1,131 @@
+version: '3.8'
+
+services:
+  # PostgreSQL Database
+  postgres:
+    image: postgres:15-alpine
+    container_name: starked-postgres
+    environment:
+      POSTGRES_DB: starked_education
+      POSTGRES_USER: starked_user
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-starked_password}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./backend/migrations:/docker-entrypoint-initdb.d
+    ports:
+      - "5432:5432"
+    networks:
+      - starked-network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U starked_user -d starked_education"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # Redis Cache
+  redis:
+    image: redis:7-alpine
+    container_name: starked-redis
+    command: redis-server --appendonly yes
+    volumes:
+      - redis_data:/data
+    ports:
+      - "6379:6379"
+    networks:
+      - starked-network
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+
+  # IPFS Node (optional)
+  ipfs:
+    image: ipfs/go-ipfs:latest
+    container_name: starked-ipfs
+    volumes:
+      - ipfs_data:/data/ipfs
+    ports:
+      - "4001:4001"
+      - "5001:5001"
+      - "8080:8080"
+    networks:
+      - starked-network
+
+  # StarkEd Backend
+  backend:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: production
+    container_name: starked-backend
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgresql://starked_user:${POSTGRES_PASSWORD:-starked_password}@postgres:5432/starked_education
+      REDIS_URL: redis://redis:6379
+      STELLAR_NETWORK: ${STELLAR_NETWORK:-testnet}
+      STELLAR_SECRET_KEY: ${STELLAR_SECRET_KEY}
+      STELLAR_HORIZON_URL: ${STELLAR_HORIZON_URL:-https://horizon-testnet.stellar.org}
+      STELLAR_RPC_URL: ${STELLAR_RPC_URL:-https://soroban-testnet.stellar.org}
+      CONTRACT_ADDRESS: ${CONTRACT_ADDRESS}
+      JWT_SECRET: ${JWT_SECRET}
+      IPFS_API_URL: http://ipfs:5001
+      IPFS_GATEWAY_URL: ${IPFS_GATEWAY_URL:-https://ipfs.io/ipfs/}
+      PORT: 3001
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    ports:
+      - "3001:3001"
+    networks:
+      - starked-network
+    volumes:
+      - ./logs:/app/logs
+    restart: unless-stopped
+
+  # StarkEd Frontend
+  frontend:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: production
+    container_name: starked-frontend
+    environment:
+      NEXT_PUBLIC_API_URL: http://localhost:3001
+      NEXT_PUBLIC_STELLAR_NETWORK: ${STELLAR_NETWORK:-testnet}
+      NEXT_PUBLIC_CONTRACT_ADDRESS: ${CONTRACT_ADDRESS}
+      NEXT_PUBLIC_IPFS_GATEWAY: ${IPFS_GATEWAY_URL:-https://ipfs.io/ipfs/}
+    depends_on:
+      - backend
+    ports:
+      - "3000:3000"
+    networks:
+      - starked-network
+    restart: unless-stopped
+
+  # Nginx Reverse Proxy (optional)
+  nginx:
+    image: nginx:alpine
+    container_name: starked-nginx
+    volumes:
+      - ./nginx.conf:/etc/nginx/nginx.conf:ro
+    ports:
+      - "80:80"
+      - "443:443"
+    depends_on:
+      - frontend
+      - backend
+    networks:
+      - starked-network
+    restart: unless-stopped
+
+volumes:
+  postgres_data:
+  redis_data:
+  ipfs_data:
+
+networks:
+  starked-network:
+    driver: bridge
